@@ -5,15 +5,15 @@ When the sensor also carries Dutch Railways (NS) details, they are used: the
 planned and actual time, the platform, the destination, and the status, such
 as cancelled or replacement transport.
 
-One reminder at a time, kept in GLaDOS's memory:
+One reminder per person, kept in GLaDOS's memory, said in that person's room:
 
 - a heads-up some minutes before leaving home (setting; 30), with live data;
   a delay moves the time to leave;
 - "leave now" when it is time to walk to the station, then one GLaDOS remark;
 - a cancellation is said at once, and the reminder is dropped.
 
-She speaks through GLaDOS: where people are, never while they sleep, on Do Not
-Disturb or during a video; then it goes to the phones of whoever is home.
+She speaks through GLaDOS: in that person's room, never while they sleep, on Do
+Not Disturb or during a video; then it goes to that person's phone.
 """
 
 from __future__ import annotations
@@ -39,7 +39,9 @@ from custom_components.glados.addon import (
     glados_data,
     parse_time,
     people_home,
+    person_area,
     phones,
+    who_is_asking,
 )
 
 from .const import CONF_HEADS_UP, CONF_SENSORS, CONF_WALK, DEFAULTS, DOMAIN
@@ -47,7 +49,7 @@ from .const import CONF_HEADS_UP, CONF_SENSORS, CONF_WALK, DEFAULTS, DOMAIN
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
 
-MEMORY_KEY = "train reminder"
+MEMORY_KEY = "train reminder"  # + " <person entity id>", or alone for the household
 CHECK_EVERY = timedelta(seconds=30)
 CATCH_UP = timedelta(minutes=5)
 
@@ -90,6 +92,7 @@ class Reminder:
     leave: str  # ISO
     heads_up: str  # ISO, "" for none
     said: list[str]
+    person: str = ""  # person entity id; "" for whoever is home
 
 
 def _settings(entry: ConfigEntry) -> dict[str, Any]:
@@ -190,14 +193,17 @@ class SetTrainReminder(TrainTool):
     parameters = p.Schema(
         {
             p.Optional("departure_time", description="The train's departure, such as 08:12."): str,
+            p.Optional("person", description="Who it is for. Empty: the person speaking."): str,
             p.Optional("cancel", default=False): p.Boolean(),
         }
     )
 
     async def run(self, hass, args, llm_context):
         memory = self.data.memory
+        person = who_is_asking(hass, llm_context, args.get("person", ""))
+        key = f"{MEMORY_KEY} {person.entity_id}" if person else MEMORY_KEY
         if args["cancel"]:
-            memory.forget(MEMORY_KEY)
+            memory.forget(key)
             return llm.ToolResult(data={"cancelled": True})
         walk = timedelta(minutes=int(self.settings[CONF_WALK]))
         heads = timedelta(minutes=int(self.settings[CONF_HEADS_UP]))
@@ -216,9 +222,10 @@ class SetTrainReminder(TrainTool):
             at, planned = catchable[0].at, catchable[0].planned
         leave = at - walk
         heads_up = leave - heads if heads and leave - heads > now else None
-        memory.set(MEMORY_KEY, json.dumps(asdict(Reminder(
+        memory.set(key, json.dumps(asdict(Reminder(
             planned=planned, departs=at.isoformat(), leave=leave.isoformat(),
-            heads_up=heads_up.isoformat() if heads_up else "", said=[]))))
+            heads_up=heads_up.isoformat() if heads_up else "", said=[],
+            person=person.entity_id if person else ""))))
         return llm.ToolResult(data={
             "train_departs": _hm(at), "day": days_away(at, now), "leave_home_at": _hm(leave),
             "heads_up_at": _hm(heads_up) if heads_up else "none, it is too soon",
@@ -238,24 +245,29 @@ class TrainWatch:
 
     async def async_tick(self, now: datetime | None = None) -> list[dict[str, Any]]:
         data = glados_data(self.hass)
-        raw = data.memory.get(MEMORY_KEY) if data else None
-        if not raw:
+        if data is None:
             return []
-        rem = Reminder(**json.loads(raw))
+        said = []
+        for key in [k for k in data.memory.as_dict() if k.startswith(MEMORY_KEY)]:
+            if raw := data.memory.get(key):
+                said += await self._check(data, key, Reminder(**json.loads(raw)))
+        return said
+
+    async def _check(self, data, key: str, rem: Reminder) -> list[dict[str, Any]]:
         settings = _settings(self.entry)
         walk = timedelta(minutes=int(settings[CONF_WALK]))
         now = dt_util.now()
         live = _live(self.hass, list(settings[CONF_SENSORS]), rem.planned)
         departs = dt_util.parse_datetime(rem.departs)
         if now > departs + CATCH_UP:
-            data.memory.forget(MEMORY_KEY)
+            data.memory.forget(key)
             return []
         said = []
         if live and live.cancelled and "cancelled" not in rem.said:
             said.append(await self._say(
                 f"Notice. The {rem.planned} train{_to(live)} has been cancelled. Please "
-                "consult the next departure.", ""))
-            data.memory.forget(MEMORY_KEY)
+                "consult the next departure.", "", rem.person))
+            data.memory.forget(key)
             return said
         heads_up = dt_util.parse_datetime(rem.heads_up) if rem.heads_up else None
         if heads_up and "heads_up" not in rem.said and heads_up <= now < heads_up + CATCH_UP:
@@ -271,7 +283,7 @@ class TrainWatch:
             said.append(await self._say(
                 f"Attention. The {rem.planned} train{_to(live)} {state}{platform}. Leave home "
                 f"in {minutes} minutes, at {_hm(leave)}.{replaced} Please begin your "
-                "preparations.", ""))
+                "preparations.", "", rem.person))
             rem.said.append("heads_up")
         leave = dt_util.parse_datetime(rem.leave)
         if "leave" not in rem.said and leave <= now < leave + CATCH_UP:
@@ -280,19 +292,22 @@ class TrainWatch:
             minutes = int(walk.total_seconds() // 60)
             said.append(await self._say(
                 f"Departure time. Leave home now for the {rem.planned} train{_to(live)}"
-                f"{platform}{delay}. It is a {minutes} minute walk.", random.choice(_GLADOS_LEAVE)))
+                f"{platform}{delay}. It is a {minutes} minute walk.", random.choice(_GLADOS_LEAVE),
+                rem.person))
             rem.said.append("leave")
-        data.memory.set(MEMORY_KEY, json.dumps(asdict(rem)))
+        data.memory.set(key, json.dumps(asdict(rem)))
         return said
 
-    async def _say(self, line: str, glados: str) -> dict[str, Any]:
+    async def _say(self, line: str, glados: str, person_id: str = "") -> dict[str, Any]:
+        people = [p for p in people_home(self.hass) if p.entity_id == person_id] if person_id else []
+        area = person_area(self.hass, people[0]) if people else None
         result = await async_announce(
             self.hass,
             AnnounceRequest(facts=line, voice=VOICE_ANNOUNCER, ignore_schedule=True,
-                            glados_line=glados),
+                            glados_line=glados, area=area),
         )
         if not result.get("spoken"):
-            targets = sorted({x for person in people_home(self.hass) for x in phones(self.hass, person)})
+            targets = sorted({x for p in (people or people_home(self.hass)) for x in phones(self.hass, p)})
             if targets:
                 await self.hass.services.async_call(
                     "notify", "send_message",

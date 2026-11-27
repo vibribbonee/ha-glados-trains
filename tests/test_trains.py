@@ -98,3 +98,16 @@ async def test_cancelled_is_said_at_once(house, freezer) -> None:
     [said] = await TrainWatch(hass, entry).async_tick()
     assert "has been cancelled" in said["line"]
     assert await TrainWatch(hass, entry).async_tick() == []
+
+
+async def test_two_people_two_trains(house) -> None:
+    hass = house
+    hass.states.async_set("person.byte", "home", {"friendly_name": "byte", "user_id": "u2"})
+    _train(hass, "08:12", "08:12")
+    await _addon(hass)
+    api = await _api(hass)
+    await _call(api, "set_train_reminder", person="nico")
+    await _call(api, "set_train_reminder", person="byte", departure_time="09:12")
+    from custom_components.glados.addon import glados_data
+    keys = sorted(k for k in glados_data(hass).memory.as_dict() if k.startswith("train reminder"))
+    assert keys == ["train reminder person.byte", "train reminder person.nico"]
