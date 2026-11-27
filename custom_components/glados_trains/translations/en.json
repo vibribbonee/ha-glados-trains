@@ -1,0 +1,41 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "GLaDOS trains",
+        "description": "Pick the train sensors to watch. GLaDOS will tell you which train to catch, give a heads-up and say when to leave.",
+        "data": {
+          "departure_sensors": "Train departure sensors",
+          "walk_minutes": "Walk to the station",
+          "heads_up_minutes": "Heads-up before leaving"
+        },
+        "data_description": {
+          "departure_sensors": "Timestamp sensors with a train's departure, such as the Dutch Railways (NS) integration's next-train sensors. With NS, delays, platforms, cancellations and replacement transport are used too.",
+          "walk_minutes": "Minutes from home to the station: when it is time to leave.",
+          "heads_up_minutes": "Minutes before leaving home that the Announcer gives a heads-up. 0: none."
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "GLaDOS trains is already set up.",
+      "glados_missing": "Set up GLaDOS first. This is an add-on for her."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "GLaDOS trains",
+        "data": {
+          "departure_sensors": "Train departure sensors",
+          "walk_minutes": "Walk to the station",
+          "heads_up_minutes": "Heads-up before leaving"
+        },
+        "data_description": {
+          "departure_sensors": "Timestamp sensors with a train's departure, such as the Dutch Railways (NS) integration's next-train sensors. With NS, delays, platforms, cancellations and replacement transport are used too.",
+          "walk_minutes": "Minutes from home to the station: when it is time to leave.",
+          "heads_up_minutes": "Minutes before leaving home that the Announcer gives a heads-up. 0: none."
+        }
+      }
+    }
+  }
+}

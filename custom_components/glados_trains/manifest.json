@@ -1,0 +1,18 @@
+{
+  "domain": "glados_trains",
+  "name": "GLaDOS trains",
+  "codeowners": [
+    "@vibribbonee"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "glados"
+  ],
+  "documentation": "https://github.com/vibribbonee/ha-glados-trains#readme",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/vibribbonee/ha-glados-trains/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}

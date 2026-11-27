@@ -1,0 +1,100 @@
+"""The trains add-on: its tools in GLaDOS, the heads-up, delays and leave now."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.helpers import llm
+
+from custom_components.glados_trains.trains import TrainWatch
+
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service
+
+from .conftest import NOW
+
+SENSOR = "sensor.enkhuizen_to_amsterdam_departure"
+
+
+def _train(hass: HomeAssistant, planned: str, actual: str, status: str = "normal") -> None:
+    h, m = map(int, actual.split(":"))
+    at = NOW.replace(hour=h, minute=m)
+    hass.states.async_set(SENSOR, at.isoformat(), {
+        "device_class": "timestamp", "departure_time_planned": planned,
+        "departure_time_actual": actual, "departure_platform_actual": "1",
+        "route": ["Enkhuizen", "Hoorn", "Amsterdam Centraal"], "status": status,
+    })
+
+
+async def _addon(hass: HomeAssistant) -> MockConfigEntry:
+    entry = MockConfigEntry(domain="glados_trains", title="GLaDOS trains",
+                            options={"departure_sensors": [SENSOR], "walk_minutes": 15,
+                                     "heads_up_minutes": 30})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def _api(hass: HomeAssistant) -> llm.APIInstance:
+    ctx = llm.LLMContext(platform="t", context=Context(), language="en",
+                         assistant="conversation", device_id=None)
+    return await llm.async_get_api(hass, "glados", ctx)
+
+
+async def _call(api: llm.APIInstance, tool: str, **args) -> llm.ToolResult:
+    return await api.async_call_tool(llm.ToolInput(tool_name=tool, tool_args=args))
+
+
+async def test_tools_appear_in_glados(house) -> None:
+    hass = house
+    _train(hass, "08:12", "08:12")
+    entry = await _addon(hass)
+    api = await _api(hass)
+    assert {"next_train", "set_train_reminder"} <= {t.name for t in api.tools}
+    assert "train tools" in api.api_prompt
+    result = await _call(api, "next_train")
+    assert result.data["trains"][0] == {"departs": "08:12", "leave_home": "07:57", "day": "today",
+                                        "to": "Amsterdam Centraal", "platform": "1"}
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert "next_train" not in {t.name for t in (await _api(hass)).tools}
+
+
+async def test_heads_up_delay_and_leave_now(house, freezer) -> None:
+    hass = house
+    _train(hass, "08:12", "08:12", "alternative_transport")
+    entry = await _addon(hass)
+    said = async_mock_service(hass, "assist_satellite", "announce")
+    result = await _call(await _api(hass), "set_train_reminder")
+    assert result.data == {"train_departs": "08:12", "day": "today", "leave_home_at": "07:57",
+                           "heads_up_at": "07:27"}
+    watch = TrainWatch(hass, entry)
+
+    # Heads-up: the train is now 5 minutes late, so leave at 08:02.
+    _train(hass, "08:12", "08:17", "alternative_transport")
+    freezer.move_to(NOW.replace(hour=7, minute=27))
+    [heads_up] = await watch.async_tick()
+    assert "is delayed and now leaves at 08:17, platform 1" in heads_up["line"]
+    assert "at 08:02" in heads_up["line"] and "replacement transport" in heads_up["line"]
+    assert await watch.async_tick() == []
+
+    # Leave now moved with the delay: nothing at 07:57, then at 08:02.
+    freezer.move_to(NOW.replace(hour=7, minute=57))
+    assert await watch.async_tick() == []
+    freezer.move_to(NOW.replace(hour=8, minute=2))
+    [leave] = await watch.async_tick()
+    assert "Leave home now for the 08:12 train to Amsterdam Centraal, platform 1, delayed to 08:17" in leave["line"]
+    assert leave["after"]  # GLaDOS adds a remark
+    assert any("media_id" in c.data for c in said)
+
+
+async def test_cancelled_is_said_at_once(house, freezer) -> None:
+    hass = house
+    _train(hass, "08:12", "08:12")
+    entry = await _addon(hass)
+    async_mock_service(hass, "assist_satellite", "announce")
+    await _call(await _api(hass), "set_train_reminder")
+    _train(hass, "08:12", "08:12", "cancelled")
+    [said] = await TrainWatch(hass, entry).async_tick()
+    assert "has been cancelled" in said["line"]
+    assert await TrainWatch(hass, entry).async_tick() == []

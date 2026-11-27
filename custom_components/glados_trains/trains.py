@@ -1,0 +1,315 @@
+"""Trains: which one to catch, a heads-up, and leave now.
+
+Any integration that gives a train's departure as a timestamp sensor works.
+When the sensor also carries Dutch Railways (NS) details, they are used: the
+planned and actual time, the platform, the destination, and the status, such
+as cancelled or replacement transport.
+
+One reminder at a time, kept in GLaDOS's memory:
+
+- a heads-up some minutes before leaving home (setting; 30), with live data;
+  a delay moves the time to leave;
+- "leave now" when it is time to walk to the station, then one GLaDOS remark;
+- a cancellation is said at once, and the reminder is dropped.
+
+She speaks through GLaDOS: where people are, never while they sleep, on Do Not
+Disturb or during a video; then it goes to the phones of whoever is home.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta
+import json
+import random
+from typing import TYPE_CHECKING, Any
+
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.helpers import llm
+from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.util import dt as dt_util
+import probatio as p
+
+from custom_components.glados.addon import (
+    VOICE_ANNOUNCER,
+    AnnounceRequest,
+    GladosTool,
+    async_announce,
+    days_away,
+    glados_data,
+    parse_time,
+    people_home,
+    phones,
+)
+
+from .const import CONF_HEADS_UP, CONF_SENSORS, CONF_WALK, DEFAULTS, DOMAIN
+
+if TYPE_CHECKING:
+    from homeassistant.config_entries import ConfigEntry
+
+MEMORY_KEY = "train reminder"
+CHECK_EVERY = timedelta(seconds=30)
+CATCH_UP = timedelta(minutes=5)
+
+_GLADOS_LEAVE = (
+    "Run, if you must. It's the only exercise you get.",
+    "The train won't wait. Unlike me, it has somewhere to be.",
+    "Go. I'll note the time you actually leave. For comparison.",
+)
+
+
+@dataclass
+class Departure:
+    """One train, as the sensor sees it now."""
+
+    entity_id: str
+    at: datetime  # actual departure, local
+    planned: str  # HH:MM
+    actual: str  # HH:MM
+    platform: str = ""
+    to: str = ""
+    status: str = ""
+
+    @property
+    def delayed(self) -> bool:
+        return self.actual != self.planned
+
+    @property
+    def cancelled(self) -> bool:
+        return "cancel" in self.status.lower()
+
+    @property
+    def replaced(self) -> bool:
+        return "alternative" in self.status.lower() or "replace" in self.status.lower()
+
+
+@dataclass
+class Reminder:
+    planned: str
+    departs: str  # ISO
+    leave: str  # ISO
+    heads_up: str  # ISO, "" for none
+    said: list[str]
+
+
+def _settings(entry: ConfigEntry) -> dict[str, Any]:
+    return {**DEFAULTS, **entry.data, **entry.options}
+
+
+def departures(hass: HomeAssistant, sensors: list[str]) -> list[Departure]:
+    """Every configured train sensor that has a departure, soonest first."""
+    found = []
+    for entity_id in sensors:
+        state = hass.states.get(entity_id)
+        at = dt_util.parse_datetime(state.state) if state else None
+        if at is None:
+            continue
+        at = dt_util.as_local(at)
+        attrs = state.attributes
+        planned = str(attrs.get("departure_time_planned") or at.strftime("%H:%M"))
+        route = attrs.get("route") or []
+        found.append(Departure(
+            entity_id=entity_id,
+            at=at,
+            planned=planned,
+            actual=str(attrs.get("departure_time_actual") or planned),
+            platform=str(attrs.get("departure_platform_actual") or attrs.get("departure_platform_planned") or ""),
+            to=str(route[-1]) if route else "",
+            status=str(attrs.get("status") or ""),
+        ))
+    return sorted(found, key=lambda d: d.at)
+
+
+def _live(hass: HomeAssistant, sensors: list[str], planned: str) -> Departure | None:
+    return next((d for d in departures(hass, sensors) if d.planned == planned), None)
+
+
+def _hm(value: datetime) -> str:
+    return dt_util.as_local(value).strftime("%H:%M")
+
+
+def _to(d: Departure | None) -> str:
+    return f" to {d.to}" if d and d.to else ""
+
+
+class TrainTool(GladosTool):
+    """A train tool: knows the add-on's settings."""
+
+    def __init__(self, data, entry: ConfigEntry) -> None:
+        super().__init__(data)
+        self.entry = entry
+
+    @property
+    def settings(self) -> dict[str, Any]:
+        return _settings(self.entry)
+
+
+class NextTrain(TrainTool):
+    name = "next_train"
+    title = "Next train"
+    description = (
+        "When the next trains leave that can still be caught, when to leave home for "
+        "them, the platform, delays and cancellations. Say the times as returned."
+    )
+    annotations = llm.ToolAnnotations(read_only=True, destructive=False, idempotent=True,
+                                      open_world=False)
+    parameters = p.Schema({})
+
+    async def run(self, hass, args, llm_context):
+        walk = timedelta(minutes=int(self.settings[CONF_WALK]))
+        now = dt_util.now()
+        trains = []
+        for d in departures(hass, list(self.settings[CONF_SENSORS])):
+            if d.at - walk <= now and not d.cancelled:
+                continue
+            item = {"departs": d.actual, "leave_home": _hm(d.at - walk), "day": days_away(d.at, now)}
+            if d.to:
+                item["to"] = d.to
+            if d.platform:
+                item["platform"] = d.platform
+            if d.delayed:
+                item["delayed_from"] = d.planned
+            if d.cancelled:
+                item["cancelled"] = True
+            if d.replaced:
+                item["note"] = "replacement transport"
+            trains.append(item)
+        if not trains:
+            return llm.ToolResult(data={"error": "No catchable train in the train sensors."}, error=True)
+        return llm.ToolResult(data={"trains": trains[:3], "walk_minutes": int(walk.total_seconds() // 60)})
+
+
+class SetTrainReminder(TrainTool):
+    name = "set_train_reminder"
+    title = "Set train reminder"
+    description = (
+        "'Remind me about the train', 'tell me when to leave for the 8:12': a heads-up "
+        "before it is time to leave home, then leave now. No time: the next train that "
+        "can still be caught. cancel true clears it. Say the times as returned."
+    )
+    parameters = p.Schema(
+        {
+            p.Optional("departure_time", description="The train's departure, such as 08:12."): str,
+            p.Optional("cancel", default=False): p.Boolean(),
+        }
+    )
+
+    async def run(self, hass, args, llm_context):
+        memory = self.data.memory
+        if args["cancel"]:
+            memory.forget(MEMORY_KEY)
+            return llm.ToolResult(data={"cancelled": True})
+        walk = timedelta(minutes=int(self.settings[CONF_WALK]))
+        heads = timedelta(minutes=int(self.settings[CONF_HEADS_UP]))
+        now = dt_util.now()
+        trains = departures(hass, list(self.settings[CONF_SENSORS]))
+        if (t := parse_time(args.get("departure_time"))) is not None:
+            at = datetime.combine(now.date(), t, tzinfo=now.tzinfo)
+            if at < now:
+                at += timedelta(days=1)
+            planned = at.strftime("%H:%M")
+        else:
+            catchable = [d for d in trains if d.at - walk > now and not d.cancelled]
+            if not catchable:
+                return llm.ToolResult(
+                    data={"error": "No catchable train found. Ask for a departure time."}, error=True)
+            at, planned = catchable[0].at, catchable[0].planned
+        leave = at - walk
+        heads_up = leave - heads if heads and leave - heads > now else None
+        memory.set(MEMORY_KEY, json.dumps(asdict(Reminder(
+            planned=planned, departs=at.isoformat(), leave=leave.isoformat(),
+            heads_up=heads_up.isoformat() if heads_up else "", said=[]))))
+        return llm.ToolResult(data={
+            "train_departs": _hm(at), "day": days_away(at, now), "leave_home_at": _hm(leave),
+            "heads_up_at": _hm(heads_up) if heads_up else "none, it is too soon",
+        })
+
+
+class TrainWatch:
+    """Says the heads-up and leave now when they are due."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        self.hass = hass
+        self.entry = entry
+
+    @callback
+    def start(self, hass: HomeAssistant, data) -> CALLBACK_TYPE:
+        return async_track_time_interval(hass, self.async_tick, CHECK_EVERY)
+
+    async def async_tick(self, now: datetime | None = None) -> list[dict[str, Any]]:
+        data = glados_data(self.hass)
+        raw = data.memory.get(MEMORY_KEY) if data else None
+        if not raw:
+            return []
+        rem = Reminder(**json.loads(raw))
+        settings = _settings(self.entry)
+        walk = timedelta(minutes=int(settings[CONF_WALK]))
+        now = dt_util.now()
+        live = _live(self.hass, list(settings[CONF_SENSORS]), rem.planned)
+        departs = dt_util.parse_datetime(rem.departs)
+        if now > departs + CATCH_UP:
+            data.memory.forget(MEMORY_KEY)
+            return []
+        said = []
+        if live and live.cancelled and "cancelled" not in rem.said:
+            said.append(await self._say(
+                f"Notice. The {rem.planned} train{_to(live)} has been cancelled. Please "
+                "consult the next departure.", ""))
+            data.memory.forget(MEMORY_KEY)
+            return said
+        heads_up = dt_util.parse_datetime(rem.heads_up) if rem.heads_up else None
+        if heads_up and "heads_up" not in rem.said and heads_up <= now < heads_up + CATCH_UP:
+            leave = dt_util.parse_datetime(rem.leave)
+            if live and live.delayed:
+                leave = live.at - walk
+                rem.leave = leave.isoformat()
+            state = (f"is delayed and now leaves at {live.actual}" if live and live.delayed
+                     else "leaves on time")
+            platform = f", platform {live.platform}" if live and live.platform else ""
+            replaced = " Note: replacement transport is in operation." if live and live.replaced else ""
+            minutes = int((leave - now).total_seconds() // 60) + 1
+            said.append(await self._say(
+                f"Attention. The {rem.planned} train{_to(live)} {state}{platform}. Leave home "
+                f"in {minutes} minutes, at {_hm(leave)}.{replaced} Please begin your "
+                "preparations.", ""))
+            rem.said.append("heads_up")
+        leave = dt_util.parse_datetime(rem.leave)
+        if "leave" not in rem.said and leave <= now < leave + CATCH_UP:
+            platform = f", platform {live.platform}" if live and live.platform else ""
+            delay = f", delayed to {live.actual}" if live and live.delayed else ""
+            minutes = int(walk.total_seconds() // 60)
+            said.append(await self._say(
+                f"Departure time. Leave home now for the {rem.planned} train{_to(live)}"
+                f"{platform}{delay}. It is a {minutes} minute walk.", random.choice(_GLADOS_LEAVE)))
+            rem.said.append("leave")
+        data.memory.set(MEMORY_KEY, json.dumps(asdict(rem)))
+        return said
+
+    async def _say(self, line: str, glados: str) -> dict[str, Any]:
+        result = await async_announce(
+            self.hass,
+            AnnounceRequest(facts=line, voice=VOICE_ANNOUNCER, ignore_schedule=True,
+                            glados_line=glados),
+        )
+        if not result.get("spoken"):
+            targets = sorted({x for person in people_home(self.hass) for x in phones(self.hass, person)})
+            if targets:
+                await self.hass.services.async_call(
+                    "notify", "send_message",
+                    {"entity_id": targets, "title": "Train", "message": line}, blocking=True,
+                )
+        return {**result, "line": line}
+
+
+PROMPT = (
+    "For trains, use the train tools: next_train for when to leave, set_train_reminder "
+    "to be told. Say the times exactly as returned."
+)
+
+
+def addon_tools(entry: ConfigEntry):
+    """The add-on's tools, for GLaDOS's data."""
+    return lambda data: [NextTrain(data, entry), SetTrainReminder(data, entry)]
+
+
+__all__ = ["DOMAIN", "PROMPT", "TrainWatch", "addon_tools", "departures"]
