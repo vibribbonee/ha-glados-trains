@@ -193,14 +193,14 @@ class SetTrainReminder(TrainTool):
     parameters = p.Schema(
         {
             p.Optional("departure_time", description="The train's departure, such as 08:12."): str,
-            p.Optional("person", description="Who it is for. Empty: the person speaking."): str,
+            p.Optional("someone_else", description="Only when it is for another person they name. Otherwise leave out."): str,
             p.Optional("cancel", default=False): p.Boolean(),
         }
     )
 
     async def run(self, hass, args, llm_context):
         memory = self.data.memory
-        person = who_is_asking(hass, llm_context, args.get("person", ""))
+        person = who_is_asking(hass, llm_context, args.get("someone_else", ""))
         key = f"{MEMORY_KEY} {person.entity_id}" if person else MEMORY_KEY
         if args["cancel"]:
             memory.forget(key)

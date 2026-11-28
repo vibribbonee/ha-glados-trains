@@ -106,8 +106,8 @@ async def test_two_people_two_trains(house) -> None:
     _train(hass, "08:12", "08:12")
     await _addon(hass)
     api = await _api(hass)
-    await _call(api, "set_train_reminder", person="nico")
-    await _call(api, "set_train_reminder", person="byte", departure_time="09:12")
+    await _call(api, "set_train_reminder", someone_else="nico")
+    await _call(api, "set_train_reminder", someone_else="byte", departure_time="09:12")
     from custom_components.glados.addon import glados_data
     keys = sorted(k for k in glados_data(hass).memory.as_dict() if k.startswith("train reminder"))
     assert keys == ["train reminder person.byte", "train reminder person.nico"]
