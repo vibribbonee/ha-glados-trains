@@ -71,6 +71,10 @@ class Departure:
     platform: str = ""
     to: str = ""
     status: str = ""
+    arrives: str = ""  # HH:MM, actual
+    arrives_planned: str = ""
+    changes: int | None = None
+    bus: str = ""  # "from Hoogkarspel to Hoorn": the part by replacement bus
 
     @property
     def delayed(self) -> bool:
@@ -82,7 +86,35 @@ class Departure:
 
     @property
     def replaced(self) -> bool:
-        return "alternative" in self.status.lower() or "replace" in self.status.lower()
+        return ("alternative" in self.status.lower() or "replace" in self.status.lower()
+                or bool(self.bus))
+
+    def trip(self) -> str:
+        """The trip in one sentence, when there is more to it than the departure."""
+        bits = []
+        if self.replaced:
+            bits.append(f"part of the trip is by replacement bus, {self.bus}" if self.bus
+                        else "replacement transport on part of the route")
+        if self.changes:
+            bits.append(f"{self.changes} change{'s' if self.changes != 1 else ''}")
+        if self.arrives:
+            late = f", planned {self.arrives_planned}" if (
+                self.arrives_planned and self.arrives_planned != self.arrives) else ""
+            bits.append(f"arrives {self.arrives}{late}")
+        return ", ".join(bits)
+
+
+def bus_leg(route: list[str]) -> str:
+    """The stretch by replacement bus, from a route that lists bus stops.
+
+    NS lists a stop as "Town, stop name" ("Hoogkarspel, NS-halte Stationslaan")
+    and a station as its plain name, so a run of stops with a comma is the bus.
+    """
+    stops = [i for i, name in enumerate(route) if "," in str(name)]
+    if not stops:
+        return ""
+    first, last = str(route[stops[0]]).split(",")[0], str(route[stops[-1]]).split(",")[0]
+    return f"from {first.strip()} to {last.strip()}" if first != last else f"at {first.strip()}"
 
 
 @dataclass
@@ -119,6 +151,10 @@ def departures(hass: HomeAssistant, sensors: list[str]) -> list[Departure]:
             platform=str(attrs.get("departure_platform_actual") or attrs.get("departure_platform_planned") or ""),
             to=str(route[-1]) if route else "",
             status=str(attrs.get("status") or ""),
+            arrives=str(attrs.get("arrival_time_actual") or attrs.get("arrival_time_planned") or ""),
+            arrives_planned=str(attrs.get("arrival_time_planned") or ""),
+            changes=attrs.get("transfers") if isinstance(attrs.get("transfers"), int) else None,
+            bus=bus_leg([str(r) for r in route]),
         ))
     return sorted(found, key=lambda d: d.at)
 
@@ -152,7 +188,9 @@ class NextTrain(TrainTool):
     title = "Next train"
     description = (
         "When the next trains leave that can still be caught, when to leave home for "
-        "them, the platform, delays and cancellations. Say the times as returned."
+        "them, the platform, delays, cancellations, and a replacement bus on part of the "
+        "route (say where, and the arrival time, since the trip takes longer). Say the "
+        "times as returned."
     )
     annotations = llm.ToolAnnotations(read_only=True, destructive=False, idempotent=True,
                                       open_world=False)
@@ -174,8 +212,12 @@ class NextTrain(TrainTool):
                 item["delayed_from"] = d.planned
             if d.cancelled:
                 item["cancelled"] = True
+            if d.arrives:
+                item["arrives"] = d.arrives
+            if d.changes:
+                item["changes"] = d.changes
             if d.replaced:
-                item["note"] = "replacement transport"
+                item["replacement_bus"] = d.bus or "on part of the route"
             trains.append(item)
         if not trains:
             return llm.ToolResult(data={"error": "No catchable train in the train sensors."}, error=True)
@@ -278,7 +320,8 @@ class TrainWatch:
             state = (f"is delayed and now leaves at {live.actual}" if live and live.delayed
                      else "leaves on time")
             platform = f", platform {live.platform}" if live and live.platform else ""
-            replaced = " Note: replacement transport is in operation." if live and live.replaced else ""
+            trip = live.trip() if live and live.replaced else ""
+            replaced = f" Note: {trip[0].upper() + trip[1:]}." if trip else ""
             minutes = int((leave - now).total_seconds() // 60) + 1
             said.append(await self._say(
                 f"Attention. The {rem.planned} train{_to(live)} {state}{platform}. Leave home "
@@ -292,7 +335,9 @@ class TrainWatch:
             minutes = int(walk.total_seconds() // 60)
             said.append(await self._say(
                 f"Departure time. Leave home now for the {rem.planned} train{_to(live)}"
-                f"{platform}{delay}. It is a {minutes} minute walk.", random.choice(_GLADOS_LEAVE),
+                f"{platform}{delay}. You need {minutes} minutes to the station."
+                + (f" Part of the trip is by bus, {live.bus}." if live and live.bus else ""),
+                random.choice(_GLADOS_LEAVE),
                 rem.person))
             rem.said.append("leave")
         data.memory.set(key, json.dumps(asdict(rem)))
@@ -316,9 +361,36 @@ class TrainWatch:
         return {**result, "line": line}
 
 
+def briefing_facts(hass: HomeAssistant, entry: ConfigEntry, morning: bool) -> list[str]:
+    """Replacement buses on the line, for the morning and bedtime briefing.
+
+    The sensors show the trains of now, so at bedtime it is "running now": works
+    on the line usually last a few days, and tomorrow's trip needs checking.
+    """
+    replaced = [d for d in departures(hass, list(_settings(entry)[CONF_SENSORS])) if d.replaced]
+    if not replaced:
+        return []
+    facts, seen = [], set()
+    for d in replaced:
+        where = d.bus or "on part of the route"
+        if where in seen:
+            continue
+        seen.add(where)
+        if morning:
+            arrive = f", arriving {d.arrives}" if d.arrives else ""
+            changes = f" with {d.changes} change{'s' if d.changes != 1 else ''}" if d.changes else ""
+            facts.append(f"Replacement buses on the train line today, {where}: the {d.planned} "
+                         f"train{_to(d)} runs{changes}{arrive}. Allow extra time.")
+        else:
+            facts.append(f"Replacement buses are running on the train line now, {where}. Taking "
+                         "the train tomorrow: check the trip and allow extra time.")
+    return facts
+
+
 PROMPT = (
     "For trains, use the train tools: next_train for when to leave, set_train_reminder "
-    "to be told. Say the times exactly as returned."
+    "to be told. Say the times exactly as returned. When a train has a replacement bus "
+    "on part of the route, say so and where, and when it arrives."
 )
 
 
@@ -327,4 +399,4 @@ def addon_tools(entry: ConfigEntry):
     return lambda data: [NextTrain(data, entry), SetTrainReminder(data, entry)]
 
 
-__all__ = ["DOMAIN", "PROMPT", "TrainWatch", "addon_tools", "departures"]
+__all__ = ["DOMAIN", "PROMPT", "TrainWatch", "addon_tools", "briefing_facts", "departures"]

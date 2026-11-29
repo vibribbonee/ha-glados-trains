@@ -4,7 +4,7 @@ An add-on for [GLaDOS](https://github.com/vibribbonee/ha-glados): she tells you 
 
 - **"When's the next train?"** The next trains you can still catch, when to leave home, the platform, delays and cancellations.
 - **"Remind me about the train"** or **"tell me when to leave for the 8:12"**: a heads-up before it's time to leave, then "leave now", read by the facility Announcer with one remark from GLaDOS.
-- **Live data at the moment it matters.** A delay moves the time to leave. A cancellation is said at once. Replacement transport is mentioned.
+- **Live data at the moment it matters.** A delay moves the time to leave. A cancellation is said at once. A replacement bus is said with where it runs and when you arrive, and it's in the morning and bedtime briefing.
 
 It speaks through GLaDOS, so her rules hold: where people are, never while someone sleeps, on Do Not Disturb or during a video. Otherwise it goes to the phones of whoever is home.
 

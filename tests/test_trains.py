@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
 
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers import llm
@@ -75,7 +74,7 @@ async def test_heads_up_delay_and_leave_now(house, freezer) -> None:
     freezer.move_to(NOW.replace(hour=7, minute=27))
     [heads_up] = await watch.async_tick()
     assert "is delayed and now leaves at 08:17, platform 1" in heads_up["line"]
-    assert "at 08:02" in heads_up["line"] and "replacement transport" in heads_up["line"]
+    assert "at 08:02" in heads_up["line"] and "replacement transport" in heads_up["line"].lower()
     assert await watch.async_tick() == []
 
     # Leave now moved with the delay: nothing at 07:57, then at 08:02.
@@ -111,3 +110,61 @@ async def test_two_people_two_trains(house) -> None:
     from custom_components.glados.addon import glados_data
     keys = sorted(k for k in glados_data(hass).memory.as_dict() if k.startswith("train reminder"))
     assert keys == ["train reminder person.byte", "train reminder person.nico"]
+
+
+async def test_replacement_bus_from_the_ns_route(house, freezer) -> None:
+    """Works on the line: a bus between two stations, longer trip, more changes."""
+    hass = house
+    freezer.move_to(NOW.replace(hour=9, minute=30))
+    at = NOW.replace(hour=10, minute=39)
+    hass.states.async_set(SENSOR, at.isoformat(), {
+        "device_class": "timestamp", "departure_time_planned": "10:39",
+        "departure_time_actual": "10:39", "departure_platform_actual": "1",
+        "arrival_time_planned": "12:08", "arrival_time_actual": "12:08", "transfers": 2,
+        "route": ["Enkhuizen", "Hoogkarspel", "Hoogkarspel, NS-halte Stationslaan",
+                  "Hoorn, Achterzijde station P+R", "Hoorn", "Amsterdam Centraal"],
+        "status": "alternative_transport",
+    })
+    await _addon(hass)
+    api = await _api(hass)
+    [train] = (await _call(api, "next_train")).data["trains"]
+    assert train["replacement_bus"] == "from Hoogkarspel to Hoorn"
+    assert train["arrives"] == "12:08" and train["changes"] == 2
+    assert "replacement bus" in api.api_prompt
+
+    said = async_mock_service(hass, "assist_satellite", "announce")
+    await _call(api, "set_train_reminder", departure_time="10:39")
+    freezer.move_to(NOW.replace(hour=9, minute=54))  # heads-up: 30 before leaving at 10:24
+    await TrainWatch(hass, hass.config_entries.async_entries("glados_trains")[0]).async_tick()
+    from urllib.parse import unquote
+    text = unquote(" ".join(str(c.data) for c in said))
+    assert "replacement bus, from Hoogkarspel to Hoorn, 2 changes, arrives 12:08" in text
+
+
+def test_no_bus_without_bus_stops() -> None:
+    from custom_components.glados_trains.trains import bus_leg
+    assert bus_leg(["Enkhuizen", "Hoorn", "Amsterdam Centraal"]) == ""
+
+
+async def test_replacement_buses_in_the_briefing(house, freezer) -> None:
+    from custom_components.glados.briefing import async_facts
+    from homeassistant.core import SupportsResponse
+    hass = house
+    freezer.move_to(NOW.replace(hour=8))
+    at = NOW.replace(hour=10, minute=39)
+    hass.states.async_set(SENSOR, at.isoformat(), {
+        "device_class": "timestamp", "departure_time_planned": "10:39",
+        "departure_time_actual": "10:39", "arrival_time_actual": "12:08", "transfers": 2,
+        "route": ["Enkhuizen", "Hoogkarspel, NS-halte Stationslaan",
+                  "Hoorn, Achterzijde station P+R", "Hoorn", "Amsterdam Centraal"],
+        "status": "alternative_transport",
+    })
+    await _addon(hass)
+    async_mock_service(hass, "calendar", "get_events", supports_response=SupportsResponse.ONLY,
+                       response={})
+    glados = hass.config_entries.async_entries("glados")[0]
+    morning = await async_facts(hass, glados.options, morning=True)
+    assert ("Replacement buses on the train line today, from Hoogkarspel to Hoorn: the 10:39 "
+            "train to Amsterdam Centraal runs with 2 changes, arriving 12:08.") in morning
+    night = await async_facts(hass, glados.options)
+    assert "Replacement buses are running on the train line now, from Hoogkarspel to Hoorn." in night
