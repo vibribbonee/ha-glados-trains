@@ -168,3 +168,28 @@ async def test_replacement_buses_in_the_briefing(house, freezer) -> None:
             "train to Amsterdam Centraal runs with 2 changes, arriving 12:08.") in morning
     night = await async_facts(hass, glados.options)
     assert "Replacement buses are running on the train line now, from Hoogkarspel to Hoorn." in night
+
+
+async def test_the_train_after_that_shares_the_routes_bus(house, freezer) -> None:
+    from homeassistant.helpers import device_registry as dr, entity_registry as er
+    from custom_components.glados_trains.trains import departures
+    hass = house
+    freezer.move_to(NOW.replace(hour=11, minute=15))
+    source = MockConfigEntry(domain="nederlandse_spoorwegen")
+    source.add_to_hass(hass)
+    route = dr.async_get(hass).async_get_or_create(
+        config_entry_id=source.entry_id, identifiers={("ns", "enkhuizen-ams")}).id
+    reg = er.async_get(hass)
+    for name in ("departure", "next_departure"):
+        reg.async_get_or_create("sensor", "ns", name, suggested_object_id=f"ekz_{name}",
+                                device_id=route)
+    hass.states.async_set("sensor.ekz_departure", NOW.replace(hour=11, minute=39).isoformat(), {
+        "device_class": "timestamp", "departure_time_planned": "11:39", "transfers": 2,
+        "route": ["Enkhuizen", "Hoogkarspel, NS-halte Stationslaan",
+                  "Hoorn, Achterzijde station P+R", "Amsterdam Centraal"],
+        "status": "alternative_transport"})
+    hass.states.async_set("sensor.ekz_next_departure", NOW.replace(hour=12, minute=9).isoformat(),
+                          {"device_class": "timestamp"})
+    first, after = departures(hass, ["sensor.ekz_departure", "sensor.ekz_next_departure"])
+    assert after.planned == "12:09" and after.bus == "from Hoogkarspel to Hoorn"
+    assert after.to == "Amsterdam Centraal" and after.replaced

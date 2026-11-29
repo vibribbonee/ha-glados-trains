@@ -24,6 +24,7 @@ import json
 import random
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.helpers import entity_registry as er
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers import llm
 from homeassistant.helpers.event import async_track_time_interval
@@ -156,7 +157,31 @@ def departures(hass: HomeAssistant, sensors: list[str]) -> list[Departure]:
             changes=attrs.get("transfers") if isinstance(attrs.get("transfers"), int) else None,
             bus=bus_leg([str(r) for r in route]),
         ))
+    _share_route_status(hass, found)
     return sorted(found, key=lambda d: d.at)
+
+
+def _share_route_status(hass: HomeAssistant, found: list[Departure]) -> None:
+    """A "train after that" sensor of the same route gets the route's works.
+
+    NS gives the route, status and changes only on the first departure; the next
+    one is a bare time. Works on the line hold for both, so the replacement bus
+    (not the arrival time, which is not known) carries over within one route.
+    """
+    reg = er.async_get(hass)
+    by_device: dict[str, list[Departure]] = {}
+    for d in found:
+        entry = reg.async_get(d.entity_id)
+        if entry and entry.device_id:
+            by_device.setdefault(entry.device_id, []).append(d)
+    for trains in by_device.values():
+        source = next((d for d in trains if d.replaced), None)
+        if source is None:
+            continue
+        for d in trains:
+            if not d.status and not d.bus:
+                d.status, d.bus, d.to = source.status, source.bus, d.to or source.to
+                d.changes = d.changes if d.changes is not None else source.changes
 
 
 def _live(hass: HomeAssistant, sensors: list[str], planned: str) -> Departure | None:
@@ -221,7 +246,8 @@ class NextTrain(TrainTool):
             trains.append(item)
         if not trains:
             return llm.ToolResult(data={"error": "No catchable train in the train sensors."}, error=True)
-        return llm.ToolResult(data={"trains": trains[:3], "walk_minutes": int(walk.total_seconds() // 60)})
+        return llm.ToolResult(data={"trains": trains[:3],
+                                    "minutes_to_the_station": int(walk.total_seconds() // 60)})
 
 
 class SetTrainReminder(TrainTool):

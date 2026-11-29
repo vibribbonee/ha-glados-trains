@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- **The train after that has the bus too.** NS gives the route and status only on the first departure. Its "next departure" sensor is a bare time, so it now takes the replacement bus from its own route.
+- The train tool says "minutes to the station", not a walk: it might be a bike ride.
+
 ## 0.2.0
 
 ### Replacement buses
