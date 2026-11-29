@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2
+
+- **Only when you're travelling.** Replacement buses are in the briefing only when someone home has a leave time that day (tomorrow, at bedtime) or a train reminder set. No more trains on a stay-home Sunday.
+- **Buses said as buses.** The sentence now starts with them ("No trains between Hoogkarspel and Hoorn today: replacement buses instead"), so a retelling no longer turns them back into a train.
+
 ## 0.2.1
 
 - **The train after that has the bus too.** NS gives the route and status only on the first departure. Its "next departure" sensor is a bare time, so it now takes the replacement bus from its own route.

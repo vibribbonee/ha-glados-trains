@@ -164,10 +164,12 @@ async def test_replacement_buses_in_the_briefing(house, freezer) -> None:
                        response={})
     glados = hass.config_entries.async_entries("glados")[0]
     morning = await async_facts(hass, glados.options, morning=True)
-    assert ("Replacement buses on the train line today, from Hoogkarspel to Hoorn: the 10:39 "
-            "train to Amsterdam Centraal runs with 2 changes, arriving 12:08.") in morning
-    night = await async_facts(hass, glados.options)
-    assert "Replacement buses are running on the train line now, from Hoogkarspel to Hoorn." in night
+    assert "No trains" not in morning  # nobody is going anywhere today
+    hass.states.async_set("input_datetime.leave_home_nico", NOW.replace(hour=10).strftime("%Y-%m-%d %H:%M:%S"),
+                          {"has_date": True, "has_time": True})
+    morning = await async_facts(hass, glados.options, morning=True)
+    assert ("No trains between Hoogkarspel and Hoorn today: replacement buses instead, so the "
+            "trip takes longer. The 10:39 to Amsterdam Centraal arrives at 12:08.") in morning
 
 
 async def test_the_train_after_that_shares_the_routes_bus(house, freezer) -> None:

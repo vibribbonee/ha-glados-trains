@@ -387,14 +387,30 @@ class TrainWatch:
         return {**result, "line": line}
 
 
+def _travelling(hass: HomeAssistant, morning: bool) -> bool:
+    """Someone home is going somewhere: a leave time that day, or a train reminder set."""
+    data = glados_data(hass)
+    if data is not None and any(k.startswith(MEMORY_KEY) for k in data.memory.as_dict()):
+        return True
+    try:
+        from custom_components.glados.people import leave_time
+    except ImportError:  # an older GLaDOS: say it, as before
+        return True
+    day = dt_util.now().date() + timedelta(days=0 if morning else 1)
+    return any((at := leave_time(hass, p)) is not None and dt_util.as_local(at).date() == day
+               for p in people_home(hass))
+
+
 def briefing_facts(hass: HomeAssistant, entry: ConfigEntry, morning: bool) -> list[str]:
     """Replacement buses on the line, for the morning and bedtime briefing.
 
+    Only when someone is travelling that day: a leave time, or a train reminder.
     The sensors show the trains of now, so at bedtime it is "running now": works
     on the line usually last a few days, and tomorrow's trip needs checking.
+    Buses are the subject of the sentence, so a retelling keeps them.
     """
     replaced = [d for d in departures(hass, list(_settings(entry)[CONF_SENSORS])) if d.replaced]
-    if not replaced:
+    if not replaced or not _travelling(hass, morning):
         return []
     facts, seen = [], set()
     for d in replaced:
@@ -402,14 +418,14 @@ def briefing_facts(hass: HomeAssistant, entry: ConfigEntry, morning: bool) -> li
         if where in seen:
             continue
         seen.add(where)
+        stretch = where.replace("from ", "between ", 1).replace(" to ", " and ", 1)
         if morning:
-            arrive = f", arriving {d.arrives}" if d.arrives else ""
-            changes = f" with {d.changes} change{'s' if d.changes != 1 else ''}" if d.changes else ""
-            facts.append(f"Replacement buses on the train line today, {where}: the {d.planned} "
-                         f"train{_to(d)} runs{changes}{arrive}. Allow extra time.")
+            arrive = f" The {d.planned}{_to(d)} arrives at {d.arrives}." if d.arrives else ""
+            facts.append(f"No trains {stretch} today: replacement buses instead, so the trip "
+                         f"takes longer.{arrive}")
         else:
-            facts.append(f"Replacement buses are running on the train line now, {where}. Taking "
-                         "the train tomorrow: check the trip and allow extra time.")
+            facts.append(f"No trains {stretch} right now: replacement buses instead. If you "
+                         "take the train tomorrow, check the trip and allow extra time.")
     return facts
 
 
