@@ -401,17 +401,58 @@ def _travelling(hass: HomeAssistant, morning: bool) -> bool:
                for p in people_home(hass))
 
 
+def _your_trains(hass: HomeAssistant, entry: ConfigEntry) -> list[str]:
+    """In the morning, per person leaving today: the train that fits, and when to go.
+
+    Their train reminder's train when they set one; otherwise the first train
+    they can make after their leave time plus the trip to the station.
+    """
+    data = glados_data(hass)
+    try:
+        from custom_components.glados.people import leave_time
+    except ImportError:
+        return []
+    settings = _settings(entry)
+    walk = timedelta(minutes=int(settings[CONF_WALK]))
+    trains = departures(hass, list(settings[CONF_SENSORS]))
+    now = dt_util.now()
+    home = people_home(hass)
+    facts = []
+    for person in home:
+        chosen = None
+        raw = data.memory.get(f"{MEMORY_KEY} {person.entity_id}") if data else None
+        if raw:
+            rem = json.loads(raw)
+            chosen = next((d for d in trains if d.planned == rem.get("planned")), None)
+        if chosen is None:
+            at = leave_time(hass, person)
+            if at is None or dt_util.as_local(at).date() != now.date():
+                continue
+            ready = dt_util.as_local(at) + walk
+            chosen = next((d for d in trains if d.at >= ready and not d.cancelled), None)
+        if chosen is None:
+            continue
+        to = f"{person.name.capitalize()}: your" if len(home) > 1 else "Your"
+        platform = f", platform {chosen.platform}" if chosen.platform else ""
+        bus = f" Part of it is by bus, {chosen.bus}." if chosen.bus else ""
+        facts.append(f"{to} train is the {chosen.planned}{_to(chosen)}{platform}. Leave home "
+                     f"at {_hm(chosen.at - walk)}.{bus}")
+    return facts
+
+
 def briefing_facts(hass: HomeAssistant, entry: ConfigEntry, morning: bool) -> list[str]:
     """Replacement buses on the line, for the morning and bedtime briefing.
 
-    Only when someone is travelling that day: a leave time, or a train reminder.
+    In the morning, each traveller's own train comes first (_your_trains). The
+    buses only when someone is travelling that day: a leave time, or a reminder.
     The sensors show the trains of now, so at bedtime it is "running now": works
     on the line usually last a few days, and tomorrow's trip needs checking.
     Buses are the subject of the sentence, so a retelling keeps them.
     """
+    yours = _your_trains(hass, entry) if morning else []
     replaced = [d for d in departures(hass, list(_settings(entry)[CONF_SENSORS])) if d.replaced]
-    if not replaced or not _travelling(hass, morning):
-        return []
+    if yours or not replaced or not _travelling(hass, morning):
+        return yours  # a traveller's own train line already says whether it's by bus
     facts, seen = [], set()
     for d in replaced:
         where = d.bus or "on part of the route"

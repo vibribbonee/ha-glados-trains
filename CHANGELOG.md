@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- **Your train, in the morning report.** On a day you leave (a leave time, or a train reminder), the morning says which train fits and when to go: "Your train is the 08:42 to Amsterdam Centraal, platform 1. Leave home at 08:27." It's the first train you can make after your leave time plus the trip to the station, or your reminder's train. A replacement bus is said in the same line. Per person: everyone leaving gets their own.
+- The night before, GLaDOS's bedtime briefing already says when to be up for your leave time, from your **Morning routine**.
+
 ## 0.2.2
 
 - **Only when you're travelling.** Replacement buses are in the briefing only when someone home has a leave time that day (tomorrow, at bedtime) or a train reminder set. No more trains on a stay-home Sunday.

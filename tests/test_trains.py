@@ -168,8 +168,9 @@ async def test_replacement_buses_in_the_briefing(house, freezer) -> None:
     hass.states.async_set("input_datetime.leave_home_nico", NOW.replace(hour=10).strftime("%Y-%m-%d %H:%M:%S"),
                           {"has_date": True, "has_time": True})
     morning = await async_facts(hass, glados.options, morning=True)
-    assert ("No trains between Hoogkarspel and Hoorn today: replacement buses instead, so the "
-            "trip takes longer. The 10:39 to Amsterdam Centraal arrives at 12:08.") in morning
+    # Travelling: their own train line, which says the bus.
+    assert ("Your train is the 10:39 to Amsterdam Centraal. Leave home at 10:24. Part of it "
+            "is by bus, from Hoogkarspel to Hoorn.") in morning
 
 
 async def test_the_train_after_that_shares_the_routes_bus(house, freezer) -> None:
@@ -195,3 +196,20 @@ async def test_the_train_after_that_shares_the_routes_bus(house, freezer) -> Non
     first, after = departures(hass, ["sensor.ekz_departure", "sensor.ekz_next_departure"])
     assert after.planned == "12:09" and after.bus == "from Hoogkarspel to Hoorn"
     assert after.to == "Amsterdam Centraal" and after.replaced
+
+
+
+async def test_your_train_in_the_morning(house, freezer) -> None:
+    from custom_components.glados.briefing import async_facts
+    from homeassistant.core import SupportsResponse
+    hass = house
+    freezer.move_to(NOW.replace(hour=7))
+    _train(hass, "08:42", "08:42")
+    await _addon(hass)  # 15 minutes to the station
+    async_mock_service(hass, "calendar", "get_events", supports_response=SupportsResponse.ONLY,
+                       response={})
+    hass.states.async_set("input_datetime.leave_home_nico", NOW.replace(hour=8, minute=20).strftime("%Y-%m-%d %H:%M:%S"),
+                          {"has_date": True, "has_time": True})
+    glados = hass.config_entries.async_entries("glados")[0]
+    morning = await async_facts(hass, glados.options, morning=True)
+    assert "Your train is the 08:42 to Amsterdam Centraal, platform 1. Leave home at 08:27." in morning
