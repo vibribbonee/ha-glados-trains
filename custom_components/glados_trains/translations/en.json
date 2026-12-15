@@ -37,5 +37,11 @@
         }
       }
     }
+  },
+  "issues": {
+    "moved_into_glados": {
+      "title": "Trains are now built into GLaDOS",
+      "description": "Your GLaDOS has trains built in as a module, with the same features. Remove this add-on under Settings → Devices & services → GLaDOS trains, then uninstall it in HACS. Your train settings go under GLaDOS → Configure → Modules; the departure sensors are found by themselves. Until you remove it, this add-on keeps working and the built-in module stays off."
+    }
   }
 }

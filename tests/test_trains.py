@@ -213,3 +213,12 @@ async def test_your_train_in_the_morning(house, freezer) -> None:
     glados = hass.config_entries.async_entries("glados")[0]
     morning = await async_facts(hass, glados.options, morning=True)
     assert "Your train is the 08:42 to Amsterdam Centraal, platform 1. Leave home at 08:27." in morning
+
+
+async def test_points_to_the_built_in_module(house) -> None:
+    """With a GLaDOS that carries trains, a repair notice says to remove the add-on."""
+    from homeassistant.helpers import issue_registry as ir
+    entry = await _addon(house)
+    assert ir.async_get(house).async_get_issue("glados_trains", "moved_into_glados")
+    await house.config_entries.async_remove(entry.entry_id)
+    assert ir.async_get(house).async_get_issue("glados_trains", "moved_into_glados") is None

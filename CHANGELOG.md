@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0
+
+- **Trains moved into GLaDOS.** GLaDOS 0.35.0 and later have trains built in as a module, with the same features. When you run such a GLaDOS, Home Assistant shows a repair notice: remove this add-on and uninstall it in HACS, and the module takes over. Until then this add-on keeps working, and the module stays off.
+
+
 ## 0.3.0
 
 - **Your train, in the morning report.** On a day you leave (a leave time, or a train reminder), the morning says which train fits and when to go: "Your train is the 08:42 to Amsterdam Centraal, platform 1. Leave home at 08:27." It's the first train you can make after your leave time plus the trip to the station, or your reminder's train. A replacement bus is said in the same line. Per person: everyone leaving gets their own.

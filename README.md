@@ -1,5 +1,11 @@
 # GLaDOS trains
 
+> **Replaced.** Since GLaDOS 0.35.0, trains are built into GLaDOS as a module: the same
+> features, set under **Configure → Modules**, with the departure sensors found by
+> themselves. Update GLaDOS, then remove this add-on (Settings → Devices & services →
+> GLaDOS trains → Delete) and uninstall it in HACS. While this add-on is installed,
+> the built-in module stays off, so nothing is said twice.
+
 An add-on for [GLaDOS](https://github.com/vibribbonee/ha-glados): she tells you which train to catch, gives you a heads-up, and says when to leave.
 
 - **"When's the next train?"** The next trains you can still catch, when to leave home, the platform, delays and cancellations.
